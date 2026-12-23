@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="ToolPublish.csproj" />
+  <Folder Name="/Tests/">
+    <Project Path="tests/SmokeTests.csproj" />
+    <Project Path="tests/SessionTests/SessionTests.csproj" />
+  </Folder>
+</Solution>

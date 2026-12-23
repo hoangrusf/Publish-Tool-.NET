@@ -1,0 +1,88 @@
+<Window x:Class="ToolPublish.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="Publish Studio · .NET" Width="1320" Height="920" MinWidth="1060" MinHeight="760" Background="#F4F6FB" Foreground="#26334D" FontFamily="Segoe UI" FontSize="13" WindowStartupLocation="CenterScreen" Closing="Window_Closing">
+ <Grid>
+  <Grid.ColumnDefinitions><ColumnDefinition Width="210"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+  <Border Background="#151D36" Padding="24,32">
+   <DockPanel>
+    <StackPanel DockPanel.Dock="Top">
+     <Border Background="#6366F1" CornerRadius="12" Width="48" Height="48" HorizontalAlignment="Left"><TextBlock Text="↗" Foreground="White" FontSize="30" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+     <TextBlock Text="PUBLISH" Foreground="White" FontSize="22" FontWeight="Bold" Margin="0,18,0,0"/>
+     <TextBlock Text="STUDIO" Foreground="#9EAAD0" FontSize="16" Margin="0,0,0,36"/>
+     <Border Background="#2D3558" CornerRadius="8" Padding="14,12"><TextBlock Text="▣   Publish projects" Foreground="#E3E5FF" FontWeight="SemiBold"/></Border>
+     <TextBlock Text="TỪ SOURCE ĐẾN ĐẦU RA" Foreground="#7986AC" FontSize="10" FontWeight="Bold" Margin="0,32,0,14"/>
+     <TextBlock Text="01   Chọn source code&#x0a;&#x0a;02   Chọn project&#x0a;&#x0a;03   Publish &amp; đóng gói" Foreground="#BBC5DF" FontSize="12"/>
+    </StackPanel>
+    <StackPanel VerticalAlignment="Bottom"><TextBlock Text=".NET CLI" Foreground="#E0E5F4" FontWeight="SemiBold"/><TextBlock Text="Build. Package. Deliver." Foreground="#7986AC" FontSize="11" Margin="0,6,0,0"/></StackPanel>
+   </DockPanel>
+  </Border>
+  <Grid Grid.Column="1" Margin="28,24">
+   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <Grid Margin="0,0,0,20">
+    <StackPanel><TextBlock Text="Không gian publish" FontSize="28" FontWeight="Bold"/><TextBlock Text="Chọn dự án của bạn. Phần đóng gói để Publish Studio lo." Foreground="#7B879E" Margin="0,6,0,0"/></StackPanel>
+    <Border Background="#E7EDFF" CornerRadius="16" Padding="14,7" HorizontalAlignment="Right" VerticalAlignment="Center"><TextBlock Text="●  .NET → Publish" Foreground="#5359BF" FontWeight="SemiBold"/></Border>
+   </Grid>
+   <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,18">
+    <StackPanel x:Name="SettingsPanel">
+     <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="22"/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <StackPanel><TextBlock Text="THƯ MỤC SOURCE CODE" Style="{StaticResource Label}" FontSize="11"/><DockPanel><Button Content="Chọn folder" DockPanel.Dock="Right" Click="BrowseSource_Click" Margin="8,0,0,0"/><TextBox x:Name="SourceBox" IsReadOnly="True" AutomationProperties.Name="Thư mục source code" ToolTip="Chọn folder để tự động tìm solution và project"/></DockPanel></StackPanel>
+      <StackPanel Grid.Column="2"><TextBlock Text="THƯ MỤC ĐẦU RA" Style="{StaticResource Label}" FontSize="11"/><DockPanel><Button Content="Chọn folder" DockPanel.Dock="Right" Click="BrowseOutput_Click" Margin="8,0,0,0"/><TextBox x:Name="OutputBox" IsReadOnly="True" AutomationProperties.Name="Thư mục đầu ra"/></DockPanel></StackPanel>
+     </Grid>
+     <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="16"/><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <StackPanel><TextBlock Text="Solution" Style="{StaticResource Label}"/><ComboBox x:Name="SolutionCombo" SelectionChanged="SolutionCombo_SelectionChanged"/></StackPanel>
+      <StackPanel Grid.Column="2"><TextBlock Text="Cấu hình" Style="{StaticResource Label}"/><ComboBox x:Name="ConfigCombo" SelectedIndex="0"><ComboBoxItem Content="Release"/><ComboBoxItem Content="Debug"/></ComboBox></StackPanel>
+      <StackPanel Grid.Column="4"><TextBlock Text="Runtime đích" Style="{StaticResource Label}"/><ComboBox x:Name="RuntimeCombo" SelectedIndex="0"><ComboBoxItem Content="Mặc định"/><ComboBoxItem Content="win-x64"/><ComboBoxItem Content="win-arm64"/><ComboBoxItem Content="linux-x64"/><ComboBoxItem Content="linux-arm64"/><ComboBoxItem Content="osx-x64"/><ComboBoxItem Content="osx-arm64"/></ComboBox></StackPanel>
+      <CheckBox Grid.Column="6" x:Name="SelfContainedBox" Content="Kèm .NET runtime" VerticalAlignment="Bottom" Margin="0,0,0,10" ToolTip="Self-contained: máy đích không cần cài .NET. Cần chọn runtime cụ thể."/>
+     </Grid>
+     <WrapPanel Margin="0,16,0,0"><CheckBox x:Name="CompressZipBox" Content="Nén ZIP" IsChecked="True" Margin="0,0,16,0"/><TextBlock Text="Bỏ chọn để giữ file publish trong thư mục riêng cho từng project." Foreground="#8B96AA" FontSize="12" VerticalAlignment="Center"/></WrapPanel>
+    </StackPanel>
+   </Border>
+   <Grid Grid.Row="2"><Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+    <Border Style="{StaticResource Card}">
+     <DockPanel>
+      <StackPanel DockPanel.Dock="Top">
+       <DockPanel LastChildFill="False"><TextBlock Text="Danh sách project" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="RefreshButton" Content="↻ Refresh" Click="Refresh_Click" Padding="10,7" Margin="8,0,6,0" ToolTip="Quét lại source và cập nhật danh sách project"/><Button x:Name="ResetButton" Content="Reset tất cả" Click="Reset_Click" Padding="10,7" Background="#FCECEC" Foreground="#B84A52" ToolTip="Xóa input, danh sách và thiết lập đã lưu. Giữ nguyên các file đã publish."/></StackPanel></DockPanel>
+       <StackPanel x:Name="FilterPanel" Margin="0,14,0,0">
+        <TextBlock Text="Tìm kiếm project" FontSize="11" Foreground="#7B879E" Margin="0,0,0,6"/>
+        <TextBox x:Name="SearchBox" TextChanged="ProjectFilter_Changed" AutomationProperties.Name="Tìm kiếm project" ToolTip="Tìm gần đúng theo tên, không phân biệt hoa thường. Ví dụ: auth api"/>
+        <WrapPanel Margin="0,8,0,8"><CheckBox x:Name="ShowLibrariesBox" Content="Hiện library" Checked="ProjectFilter_Changed" Unchecked="ProjectFilter_Changed" Margin="0,0,18,0"/><CheckBox x:Name="ShowTestsBox" Content="Hiện test" Checked="ProjectFilter_Changed" Unchecked="ProjectFilter_Changed"/></WrapPanel>
+       </StackPanel>
+       <WrapPanel x:Name="SelectionPanel" Margin="0,0,0,8"><CheckBox x:Name="AllBox" Content="Publish toàn bộ" IsChecked="True" Checked="SelectionMode_Changed" Unchecked="SelectionMode_Changed" Margin="0,0,20,0" ToolTip="Bật để chọn toàn bộ project hợp lệ trong solution; bỏ chọn để bỏ chọn tất cả. Áp dụng cả các project đang bị lọc ẩn."/><CheckBox x:Name="SkipTestsBox" Content="Bỏ qua project test" IsChecked="True" Checked="SelectionMode_Changed" Unchecked="SelectionMode_Changed" ToolTip="Không chọn và không publish project test. Bỏ chọn để cho phép publish test."/></WrapPanel>
+       <TextBlock x:Name="ProjectCount" Text="0 project" Foreground="#8490A6" FontSize="11" Margin="0,0,0,10" TextWrapping="Wrap"/>
+       <Border Height="1" Background="#EDF0F6"/>
+      </StackPanel>
+      <Border x:Name="ProjectFooter" DockPanel.Dock="Bottom" Background="White" Padding="0,12,0,0"><TextBlock Text="Mỗi project có đầu ra riêng, không ghi đè kết quả cũ." Foreground="#8B96AA" FontSize="11"/></Border>
+      <Grid ClipToBounds="True">
+       <ListView x:Name="ProjectList" BorderThickness="0" Background="Transparent" ClipToBounds="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="True" VirtualizingPanel.ScrollUnit="Pixel" HorizontalContentAlignment="Stretch" PreviewMouseLeftButtonDown="ProjectList_PreviewMouseLeftButtonDown" PreviewKeyDown="ProjectList_PreviewKeyDown">
+        <ListView.ItemContainerStyle><Style TargetType="ListViewItem">
+         <EventSetter Event="RequestBringIntoView" Handler="ProjectRow_RequestBringIntoView"/>
+         <Setter Property="Padding" Value="10"/><Setter Property="Margin" Value="0,3"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+         <Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/>
+         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListViewItem"><Border x:Name="Row" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="#B8C3DF"/></Trigger><Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="#818CF8"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+         <Style.Triggers><DataTrigger Binding="{Binding IsSuccess}" Value="True"><Setter Property="Background" Value="#E6F7ED"/><Setter Property="BorderBrush" Value="#A7DFC0"/></DataTrigger><DataTrigger Binding="{Binding HasError}" Value="True"><Setter Property="Background" Value="#FDEBEC"/><Setter Property="BorderBrush" Value="#F3B8BF"/></DataTrigger></Style.Triggers>
+        </Style></ListView.ItemContainerStyle>
+        <ListView.ItemTemplate><DataTemplate><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="30"/><ColumnDefinition/><ColumnDefinition Width="110"/></Grid.ColumnDefinitions>
+         <CheckBox IsChecked="{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding SelectionEnabled}" VerticalAlignment="Center"/>
+         <StackPanel Grid.Column="1"><TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Description}"/><TextBlock FontSize="11" Foreground="#8B96AA" Margin="0,4,0,0"><Run Text="{Binding Framework, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding Kind, Mode=OneWay}"/></TextBlock></StackPanel>
+         <Border Grid.Column="2" Background="#F0F3FC" CornerRadius="6" Padding="6" VerticalAlignment="Center"><TextBlock Text="{Binding Status}" FontSize="11" TextAlignment="Center" TextWrapping="Wrap"/></Border>
+        </Grid></DataTemplate></ListView.ItemTemplate>
+       </ListView>
+       <StackPanel x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False"><TextBlock Text="▧" FontSize="42" Foreground="#ADB8D4" HorizontalAlignment="Center"/><TextBlock x:Name="EmptyTitle" Text="Dự án của bạn sẽ xuất hiện ở đây" Foreground="#7B879E" Margin="0,12,0,0"/><TextBlock x:Name="EmptyHint" Text="Bắt đầu bằng cách chọn thư mục source code" Foreground="#A0AABE" FontSize="11" Margin="0,6,0,0"/></StackPanel>
+      </Grid>
+     </DockPanel>
+    </Border>
+    <Border Grid.Column="2" Background="#192139" CornerRadius="14" Padding="18">
+     <DockPanel><Grid DockPanel.Dock="Top" Margin="0,0,0,14"><TextBlock Text="Nhật ký trực tiếp" Foreground="#EEF1FF" FontWeight="SemiBold"/><TextBlock Text="● LIVE" Foreground="#7EDDB5" FontSize="10" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+      <Button DockPanel.Dock="Bottom" Content="Lưu nhật ký" Click="SaveLog_Click" Background="#2B3655" Foreground="#C5CFF0" HorizontalAlignment="Left" Margin="0,12,0,0" Padding="12,7"/>
+      <TextBox x:Name="LogBox" IsReadOnly="True" Background="Transparent" Foreground="#BAC7E5" BorderThickness="0" FontFamily="Consolas" FontSize="11" TextWrapping="Wrap" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" Padding="0" Text="Sẵn sàng. Chọn source code để bắt đầu.&#x0a;"/>
+     </DockPanel>
+    </Border>
+   </Grid>
+   <Border Grid.Row="3" Style="{StaticResource Card}" Margin="0,18,0,0">
+    <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <StackPanel Margin="0,0,22,0"><Grid><TextBlock x:Name="StatusText" Text="Sẵn sàng publish" FontWeight="SemiBold"/><TextBlock x:Name="ProgressText" Text="0 / 0" HorizontalAlignment="Right" Foreground="#7B879E"/></Grid><ProgressBar x:Name="PublishProgressBar" Height="7" Margin="0,12,0,8" Maximum="100" Foreground="#6366F1" Background="#EBEEF8" BorderThickness="0"/><TextBlock x:Name="SummaryText" Text="Chọn folder lưu trước khi nhấn Publish." Foreground="#8B96AA" FontSize="11" TextTrimming="CharacterEllipsis"/></StackPanel>
+     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="OpenOutputButton" Content="Mở đầu ra" Click="OpenOutput_Click" Margin="0,0,8,0"/><Button x:Name="CancelButton" Content="Hủy" Click="Cancel_Click" IsEnabled="False" Background="#FCECEC" Foreground="#B84A52" Margin="0,0,8,0"/><Button x:Name="PublishButton" Content="↗  Publish" Click="Publish_Click" Background="#6366F1" Foreground="White" Padding="26,13"/></StackPanel>
+    </Grid>
+   </Border>
+  </Grid>
+ </Grid>
+</Window>
