@@ -84,9 +84,17 @@ internal static class Program
                 new() { Name = "AppA", FilePath = Path.Combine(source, "AppA.csproj"), Selected = true },
                 new() { Name = "CachedOnly", FilePath = Path.Combine(source, "CachedOnly.csproj"), Selected = false },
                 new() { Name = "Library", FilePath = Path.Combine(source, "Library.csproj"), IsLibrary = true, Status = "Thư viện" }
-            ]
+            ],
+            DockerServices = [new() { Name = "admin-webapp", Image = "172.16.15.140:5000/axdd/admin-webapp:latest" }]
         });
         var window = Open(settingsPath);
+        Check(Control<CheckBox>(window, "BuildDockerBox").IsChecked == false
+            && Control<CheckBox>(window, "PushDockerBox").IsChecked == false, "Docker build and push controls default to off");
+        Check(Control<ComboBox>(window, "RegistryBox").Text == "", "Default push destination uses Compose registry");
+        Control<ComboBox>(window, "RegistryBox").Text = "172.16.15.141:5000";
+        var dockerItem = Control<ListView>(window, "DockerList").Items.Cast<DockerServiceItem>().Single();
+        Check(dockerItem.PushImage == "Push → 172.16.15.141:5000/axdd/admin-webapp:latest", "Push destination preview updates immediately when selecting a server");
+        typeof(MainWindow).GetMethod("RememberRegistry", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null);
         Check(Control<TextBox>(window, "SourceBox").Text == source && Control<TextBox>(window, "OutputBox").Text == output,
             "Folder inputs are restored on startup");
         Check(Items(window).Any(p => p.Name == "CachedOnly") && !Items(window).Any(p => p.Name == "AppB")
@@ -98,11 +106,17 @@ internal static class Program
         await Task.Delay(650);
         Check(!SettingsStore.Load(settingsPath)!.Projects.Single(p => p.Name == "AppA").Selected, "Project selection is saved without publishing or closing");
         var changedOutput = Path.Combine(root, "New output");
+        Control<CheckBox>(window, "BuildDockerBox").IsChecked = true;
+        Control<CheckBox>(window, "PushDockerBox").IsChecked = true;
         Control<TextBox>(window, "OutputBox").Text = changedOutput;
         Items(window).Single(p => p.Name == "CachedOnly").Selected = true;
         window.Close();
         Directory.Move(source, source + ".offline");
         window = Open(settingsPath);
+        Check(Control<CheckBox>(window, "BuildDockerBox").IsChecked == true
+            && Control<CheckBox>(window, "PushDockerBox").IsChecked == true, "Docker preferences persist across restart");
+        Check(Control<ComboBox>(window, "RegistryBox").Text == "172.16.15.141:5000"
+            && Control<ComboBox>(window, "RegistryBox").Items.Cast<string>().Contains("172.16.15.141:5000"), "Selected push server and history persist across restart");
         Check(Control<TextBox>(window, "OutputBox").Text == changedOutput && Items(window).Single(p => p.Name == "CachedOnly").Selected,
             "Immediate close saves latest inputs and selections before debounce completes");
         Check(Items(window).Length == 3 && !Directory.Exists(source), "Cached session restores even when source is temporarily unavailable");
@@ -180,6 +194,10 @@ internal static class Program
         Check(list.ClipToBounds && footer.TranslatePoint(new Point(), list).Y >= list.ActualHeight,
             "Project viewport is clipped and footer occupies a separate area");
         Click(window, "ResetButton");
+        Check(Control<CheckBox>(window, "BuildDockerBox").IsChecked == false
+            && Control<CheckBox>(window, "PushDockerBox").IsChecked == false, "Reset turns Docker build and push off");
+        Check(Control<ComboBox>(window, "RegistryBox").Text == ""
+            && !Control<ComboBox>(window, "RegistryBox").Items.Cast<string>().Contains("172.16.15.141:5000"), "Reset clears selected push server and custom history");
         Check(Items(window).Length == 0 && Control<TextBox>(window, "SourceBox").Text == ""
             && Control<TextBox>(window, "OutputBox").Text == "" && Control<ComboBox>(window, "SolutionCombo").Items.Count == 0,
             "Reset clears folder inputs, solutions and project list");

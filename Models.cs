@@ -57,4 +57,24 @@ public class Settings
     public string SearchQuery { get; set; } = "";
     public bool ShowLibraries { get; set; }
     public bool ShowTests { get; set; }
+    public bool BuildDocker { get; set; }
+    public bool PushDocker { get; set; }
+    public string PushRegistry { get; set; } = "";
+    public List<string> RegistryHistory { get; set; } = [];
+    public string[] ComposeFiles { get; set; } = [];
+    public List<DockerServiceItem> DockerServices { get; set; } = [];
+}
+
+public class DockerServiceItem : INotifyPropertyChanged
+{
+    public string Name { get; set; } = "";
+    private string image = "";
+    public string Image { get => image; set { image = value; PropertyChanged?.Invoke(this, new(nameof(Image))); } }
+    private string pushImage = "";
+    [JsonIgnore] public string PushImage { get => pushImage; set { pushImage = value; PropertyChanged?.Invoke(this, new(nameof(PushImage))); } }
+    public string Dockerfile { get; set; } = "";
+    public bool Selected { get; set; }
+    private string status = "Sẵn sàng";
+    public string Status { get => status; set { status = value; PropertyChanged?.Invoke(this, new(nameof(Status))); } }
+    public event PropertyChangedEventHandler? PropertyChanged;
 }

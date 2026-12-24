@@ -17,6 +17,7 @@ var root = Path.Combine(Path.GetTempPath(), "PublishStudio-tests-" + Guid.NewGui
 Directory.CreateDirectory(root);
 try
 {
+    await DockerTests.RunAsync(root);
     var app = Path.Combine(root, "Source with spaces", "Sample App");
     Directory.CreateDirectory(app);
     var projectPath = Path.Combine(app, "Sample App.csproj");

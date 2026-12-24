@@ -24,6 +24,9 @@ public partial class MainWindow : Window
     private string[]? discoveredProjects;
     private bool restoring;
     private bool mouseSelectingProject;
+    private string[] composeFiles = [];
+    private readonly ObservableCollection<DockerServiceItem> dockerServices = [];
+    private readonly List<string> registryHistory = [];
 
     public MainWindow() : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PublishStudio", "settings.json")) { }
 
@@ -31,6 +34,12 @@ public partial class MainWindow : Window
     {
         this.settingsPath = settingsPath;
         InitializeComponent();
+        DockerList.ItemsSource = dockerServices;
+        BuildDockerBox.Click += (_, _) => ScheduleSave();
+        PushDockerBox.Click += (_, _) => ScheduleSave();
+        DependencyPropertyDescriptor.FromProperty(ComboBox.TextProperty, typeof(ComboBox))
+            .AddValueChanged(RegistryBox, (_, _) => { if (loaded && !restoring) { UpdatePushPreview(); ScheduleSave(); } });
+        RegistryBox.LostKeyboardFocus += (_, _) => RememberRegistry();
         projectView = CollectionViewSource.GetDefaultView(projects);
         projectView.Filter = item => item is ProjectItem project && ProjectFilter.IsVisible(project,
             SearchBox.Text, ShowLibrariesBox.IsChecked == true, ShowTestsBox.IsChecked == true);
@@ -76,6 +85,20 @@ public partial class MainWindow : Window
             CompressZipBox.IsChecked = settings.CompressZip; AllBox.IsChecked = settings.PublishAll;
             SearchBox.Text = settings.SearchQuery;
             ShowLibrariesBox.IsChecked = settings.ShowLibraries; ShowTestsBox.IsChecked = settings.ShowTests;
+            BuildDockerBox.IsChecked = settings.BuildDocker; PushDockerBox.IsChecked = settings.PushDocker;
+            registryHistory.Clear(); registryHistory.AddRange(settings.RegistryHistory);
+            RegistryBox.ItemsSource = null;
+            RegistryBox.ItemsSource = new[] { "", "172.16.15.140:5000" }.Concat(registryHistory).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            RegistryBox.Text = settings.PushRegistry;
+            composeFiles = settings.ComposeFiles;
+            ComposeFilesBox.Text = string.Join(" | ", composeFiles);
+            dockerServices.Clear();
+            foreach (var service in settings.DockerServices)
+            {
+                if (service.Status is "Đang build" or "Đang push" or "Đang tag image") service.Status = "Sẵn sàng";
+                dockerServices.Add(service);
+            }
+            UpdatePushPreview();
             discoveredProjects = settings.DiscoveredProjects;
             SolutionCombo.Items.Clear();
             foreach (var solution in settings.Solutions) SolutionCombo.Items.Add(solution);
@@ -318,8 +341,80 @@ public partial class MainWindow : Window
         CancelButton.IsEnabled = busy && cancellation is not null;
     }
 
+    private void DockerSelection_Click(object sender, RoutedEventArgs e) => ScheduleSave();
+
+    private void UpdatePushPreview()
+    {
+        foreach (var item in dockerServices)
+        {
+            try { item.PushImage = "Push → " + DockerService.ResolvePushImage(item.Image, RegistryBox.Text); }
+            catch (InvalidOperationException ex) { item.PushImage = ex.Message; }
+        }
+    }
+
+    private void RememberRegistry()
+    {
+        string registry;
+        try { registry = DockerService.NormalizeRegistry(RegistryBox.Text); }
+        catch (InvalidOperationException) { return; }
+        if (registry.Length == 0 || registryHistory.Contains(registry, StringComparer.OrdinalIgnoreCase)) return;
+        registryHistory.Insert(0, registry);
+        if (registryHistory.Count > 20) registryHistory.RemoveRange(20, registryHistory.Count - 20);
+        var text = RegistryBox.Text;
+        RegistryBox.ItemsSource = new[] { "", "172.16.15.140:5000" }.Concat(registryHistory).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        RegistryBox.Text = text;
+        ScheduleSave();
+    }
+
+    private void BrowseCompose_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog { Title = "Chọn file Compose chính (bắt buộc)", Filter = "Docker Compose (*.yml;*.yaml)|*.yml;*.yaml" };
+        if (dialog.ShowDialog(this) != true) return;
+        var files = new List<string> { dialog.FileName };
+        var extra = new OpenFileDialog { Title = "Chọn file override/registry (Cancel nếu không dùng)", Filter = dialog.Filter, Multiselect = true, InitialDirectory = Path.GetDirectoryName(dialog.FileName) };
+        if (extra.ShowDialog(this) == true) files.AddRange(extra.FileNames);
+        composeFiles = files.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        ComposeFilesBox.Text = string.Join(" | ", composeFiles);
+        dockerServices.Clear(); SaveSettings();
+    }
+
+    private async void LoadDockerServices_Click(object sender, RoutedEventArgs e)
+    {
+        if (cancellation is not null) return;
+        using var cts = new CancellationTokenSource(); cancellation = cts; SetBusy(true);
+        StatusText.Text = "Đang đọc Docker Compose…";
+        try
+        {
+            var selected = dockerServices.Where(s => s.Selected).Select(s => s.Name).ToHashSet(StringComparer.Ordinal);
+            var items = await DockerService.LoadAsync(new(composeFiles, false), cts.Token);
+            dockerServices.Clear();
+            foreach (var item in items) { item.Selected = selected.Contains(item.Name); dockerServices.Add(item); }
+            UpdatePushPreview();
+            StatusText.Text = $"Đã đọc {items.Count} service có cấu hình build";
+            AppendLog("Docker Compose đã sẵn sàng. Chọn service cần build trong phần Docker Compose.");
+        }
+        catch (OperationCanceledException) { StatusText.Text = "Đã hủy đọc Docker Compose"; }
+        catch (Exception ex) { StatusText.Text = "Không đọc được Docker Compose"; AppendLog(ex.Message); }
+        finally { cancellation = null; SetBusy(false); SaveSettings(); }
+    }
+
     private async void Publish_Click(object sender, RoutedEventArgs e)
     {
+        if (cancellation is not null) return;
+        var dockerEnabled = BuildDockerBox.IsChecked == true;
+        var dockerSelected = dockerServices.Where(s => s.Selected).ToArray();
+        var dockerOptions = new DockerOptions(composeFiles.ToArray(), PushDockerBox.IsChecked == true, RegistryBox.Text.Trim());
+        if (dockerEnabled)
+        {
+            try
+            {
+                DockerService.ComposeArguments(dockerOptions, "config");
+                if (dockerSelected.Length == 0) throw new InvalidOperationException("Hãy đọc Compose và chọn ít nhất một service Docker cần build.");
+                if (dockerOptions.Push) DockerService.NormalizeRegistry(dockerOptions.Registry);
+                RememberRegistry();
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "Cấu hình Docker"); return; }
+        }
         var selected = projects.Where(p => IsEligible(p) && p.Selected).ToArray();
         if (selected.Length == 0) { MessageBox.Show(this, "Hãy chọn ít nhất một project để publish.", "Chưa chọn project"); return; }
         if (string.IsNullOrWhiteSpace(OutputBox.Text))
@@ -335,6 +430,7 @@ public partial class MainWindow : Window
         cancellation = cts; SetBusy(true);
         var timer = Stopwatch.StartNew();
         var completed = 0; var failed = 0; var processed = 0;
+        var dockerCompleted = 0; var dockerFailed = 0;
         PublishProgressBar.Value = 0;
         foreach (var project in projects) { project.OutputPath = null; project.Status = project.DiscoveryError is not null ? "Không đọc được" : project.IsLibrary && !project.IsTest ? "Thư viện" : selected.Contains(project) ? "Đang chờ" : "Bỏ qua"; }
         try
@@ -343,6 +439,52 @@ public partial class MainWindow : Window
             AppendLog($"Bắt đầu publish {selected.Length} project → {options.Output}");
             AppendLog(options.CompressZip ? "Đầu ra: file ZIP cho từng project." : "Đầu ra: thư mục riêng cho từng project (không nén ZIP).");
             var log = new Progress<string>(AppendLog);
+            async Task BuildDockerAsync()
+            {
+                if (!dockerEnabled) return;
+                foreach (var item in dockerSelected) item.Status = "Đang chờ";
+                try
+                {
+                    // Re-read image names before every run, so changed Compose tags are respected.
+                    var resolved = await DockerService.LoadAsync(dockerOptions, cts.Token);
+                    foreach (var item in dockerSelected)
+                    {
+                        var current = resolved.FirstOrDefault(s => s.Name == item.Name)
+                            ?? throw new InvalidOperationException($"Service {item.Name} không còn cấu hình build. Đọc lại services.");
+                        item.Image = current.Image;
+                        if (dockerOptions.Push && string.IsNullOrWhiteSpace(current.Image))
+                            throw new InvalidOperationException($"Service {item.Name} cần khai báo image trước khi push.");
+                        if (dockerOptions.Push) DockerService.ResolvePushImage(current.Image, dockerOptions.Registry);
+                    }
+                    UpdatePushPreview();
+                    foreach (var item in dockerSelected)
+                    {
+                        cts.Token.ThrowIfCancellationRequested();
+                        var dockerLog = new Progress<string>(line => AppendLog($"[Docker/{item.Name}] {line}"));
+                        var dockerStatus = new Progress<string>(stage => item.Status = stage);
+                        try
+                        {
+                            AppendLog($"[Docker/{item.Name}] Bắt đầu build · {(dockerOptions.Push ? "build và push " + DockerService.ResolvePushImage(item.Image, dockerOptions.Registry) : "giữ image local")}");
+                            await DockerService.BuildAsync(dockerOptions, item, dockerLog, dockerStatus, cts.Token);
+                            dockerCompleted++;
+                        }
+                        catch (OperationCanceledException) { item.Status = "Đã hủy"; throw; }
+                        catch (Exception ex) { item.Status = "✕ Lỗi"; dockerFailed++; AppendLog($"[Docker/{item.Name}] {ex.Message}"); }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    foreach (var item in dockerSelected.Where(s => s.Status is "Đang chờ" or "Đang build" or "Đang push" or "Đang tag image")) item.Status = "Đã hủy";
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    foreach (var item in dockerSelected.Where(s => s.Status == "Đang chờ")) { item.Status = "✕ Lỗi"; dockerFailed++; }
+                    AppendLog("[Docker] " + ex.Message);
+                }
+            }
+            async Task PublishProjectsAsync()
+            {
             foreach (var project in selected)
             {
                 cts.Token.ThrowIfCancellationRequested();
@@ -367,7 +509,9 @@ public partial class MainWindow : Window
                 PublishProgressBar.Value = (double)processed / selected.Length * 100;
                 SummaryText.Text = $"{completed} thành công · {failed} lỗi · {timer.Elapsed:mm\\:ss}";
             }
-            StatusText.Text = failed == 0 ? "Publish hoàn tất!" : "Đã xử lý xong, có project gặp lỗi";
+            }
+            await Task.WhenAll(PublishProjectsAsync(), BuildDockerAsync());
+            StatusText.Text = failed + dockerFailed == 0 ? "Publish hoàn tất!" : "Đã xử lý xong, có tác vụ gặp lỗi";
         }
         catch (OperationCanceledException)
         {
@@ -379,6 +523,7 @@ public partial class MainWindow : Window
         {
             cancellation = null; SetBusy(false);
             SummaryText.Text = $"{completed} thành công · {failed} lỗi · {selected.Length - processed} chưa hoàn tất · {timer.Elapsed:mm\\:ss}";
+            if (dockerEnabled) SummaryText.Text += $" · Docker: {dockerCompleted} xong / {dockerFailed} lỗi";
             SaveSettings();
         }
     }
@@ -393,7 +538,10 @@ public partial class MainWindow : Window
         SelectedSolutionPath = (SolutionCombo.SelectedItem as SolutionItem)?.FilePath,
         Solutions = SolutionCombo.Items.OfType<SolutionItem>().ToList(),
         Projects = projects.ToList(), DiscoveredProjects = discoveredProjects, HasProjectSnapshot = true,
-        SearchQuery = SearchBox.Text, ShowLibraries = ShowLibrariesBox.IsChecked == true, ShowTests = ShowTestsBox.IsChecked == true
+        SearchQuery = SearchBox.Text, ShowLibraries = ShowLibrariesBox.IsChecked == true, ShowTests = ShowTestsBox.IsChecked == true,
+        BuildDocker = BuildDockerBox.IsChecked == true, PushDocker = PushDockerBox.IsChecked == true,
+        ComposeFiles = composeFiles.ToArray(), DockerServices = dockerServices.ToList(),
+        PushRegistry = RegistryBox.Text.Trim(), RegistryHistory = registryHistory.ToList()
     };
 
     private Task SaveSettingsAsync() { SaveSettings(); return Task.CompletedTask; }
