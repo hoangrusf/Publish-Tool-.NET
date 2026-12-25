@@ -127,6 +127,8 @@ internal static class Program
         Items(window).Single(p => p.Name == "CachedOnly").Selected = true;
         Check(Control<CheckBox>(window, "ExcludeAppSettingsBox").IsChecked == false, "Appsettings are kept by default");
         Control<CheckBox>(window, "ExcludeAppSettingsBox").IsChecked = true;
+        Check(Control<CheckBox>(window, "ExcludeWebConfigBox").IsChecked == false, "Web.config is kept by default");
+        Control<CheckBox>(window, "ExcludeWebConfigBox").IsChecked = true;
         Check(Control<CheckBox>(window, "PublishDotNetBox").IsChecked == true, "Publish .NET defaults to on");
         Control<CheckBox>(window, "PublishDotNetBox").IsChecked = false;
         Check(Control<TextBlock>(window, "PipelineText").Text == "0 Docker → Build → Push → Deploy", "Docker can run without .NET");
@@ -149,6 +151,7 @@ internal static class Program
         Check(Items(window).Length == 3 && !Directory.Exists(source), "Cached session restores even when source is temporarily unavailable");
         Check(Control<CheckBox>(window, "ExcludeAppSettingsBox").IsChecked == true && Items(window).Single(p => p.Name == "AppA") is { MainFolder: "AXDD", SubFolder: "auth" },
             "Output folder names and appsettings option persist across restart");
+        Check(Control<CheckBox>(window, "ExcludeWebConfigBox").IsChecked == true, "Web.config option persists across restart");
         Check(Control<CheckBox>(window, "PublishDotNetBox").IsChecked == false, "Publish mode persists across restart");
         Directory.Move(source + ".offline", source);
         Click(window, "RefreshButton"); await WaitForIdle(window);

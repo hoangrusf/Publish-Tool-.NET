@@ -70,6 +70,7 @@ public partial class MainWindow : Window
         SelfContainedBox.Click += (_, _) => ScheduleSave();
         CompressZipBox.Click += (_, _) => ScheduleSave();
         ExcludeAppSettingsBox.Click += (_, _) => ScheduleSave();
+        ExcludeWebConfigBox.Click += (_, _) => ScheduleSave();
         saveTimer.Tick += (_, _) => { saveTimer.Stop(); SaveSettings(); };
         Loaded += (_, _) =>
         {
@@ -99,7 +100,7 @@ public partial class MainWindow : Window
             RuntimeCombo.SelectedIndex = 0;
             foreach (ComboBoxItem item in RuntimeCombo.Items) if ((string)item.Content == settings.Runtime) RuntimeCombo.SelectedItem = item;
             SelfContainedBox.IsChecked = settings.SelfContained; SkipTestsBox.IsChecked = settings.SkipTests;
-            CompressZipBox.IsChecked = settings.CompressZip; ExcludeAppSettingsBox.IsChecked = settings.ExcludeAppSettings;
+            CompressZipBox.IsChecked = settings.CompressZip; ExcludeAppSettingsBox.IsChecked = settings.ExcludeAppSettings; ExcludeWebConfigBox.IsChecked = settings.ExcludeWebConfig;
             projectFolders = new(settings.ProjectFolders, StringComparer.OrdinalIgnoreCase);
             AllBox.IsChecked = settings.PublishAll;
             SearchBox.Text = settings.SearchQuery;
@@ -633,7 +634,7 @@ public partial class MainWindow : Window
         if (dotnetEnabled && SelfContainedBox.IsChecked == true && runtime == "Mặc định")
         { MessageBox.Show(this, "Hãy chọn runtime đích khi đóng gói kèm .NET runtime.", "Cần chọn runtime"); return; }
         var options = new PublishOptions(OutputBox.Text, ((ComboBoxItem)ConfigCombo.SelectedItem).Content.ToString()!, runtime == "Mặc định" ? null : runtime, SelfContainedBox.IsChecked == true, CompressZipBox.IsChecked == true,
-            ExcludeAppSettingsBox.IsChecked == true, $"Publish_{DateTime.Now:yyyyMMdd_HHmmss}");
+            ExcludeAppSettingsBox.IsChecked == true, $"Publish_{DateTime.Now:yyyyMMdd_HHmmss}", ExcludeWebConfigBox.IsChecked == true);
         // Dừng trước khi build nếu server không sẵn sàng, tránh build/push xong mới báo lỗi.
         if (deploy && !await CheckServerAsync(dockerSelected.Select(s => s.Name).ToArray()))
         {
@@ -766,7 +767,7 @@ public partial class MainWindow : Window
         Configuration = ((ComboBoxItem)ConfigCombo.SelectedItem).Content.ToString()!,
         Runtime = ((ComboBoxItem)RuntimeCombo.SelectedItem).Content.ToString()!,
         SelfContained = SelfContainedBox.IsChecked == true, SkipTests = SkipTestsBox.IsChecked == true,
-        CompressZip = CompressZipBox.IsChecked == true, ExcludeAppSettings = ExcludeAppSettingsBox.IsChecked == true,
+        CompressZip = CompressZipBox.IsChecked == true, ExcludeAppSettings = ExcludeAppSettingsBox.IsChecked == true, ExcludeWebConfig = ExcludeWebConfigBox.IsChecked == true,
         ProjectFolders = new(projectFolders), PublishAll = projects.Count == 0 ? AllBox.IsChecked == true : AllSelected(projects),
         SelectedSolutionPath = (SolutionCombo.SelectedItem as SolutionItem)?.FilePath,
         Solutions = SolutionCombo.Items.OfType<SolutionItem>().ToList(),

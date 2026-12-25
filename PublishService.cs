@@ -104,6 +104,7 @@ public static class PublishService
 
     private static bool IsLibraryProject(string path, XDocument xml)
     {
+        if (LegacyBuild.IsWeb(xml)) return false;
         // Scan only reads XML. SDK resolution / MSBuild can block on downloads,
         // custom SDK resolvers or build-server startup even for -getProperty.
         var declared = ProjectMetadata.ReadOutputType(path, xml);
@@ -112,9 +113,7 @@ public static class PublishService
         var sdks = xml.Descendants().Attributes("Sdk").Select(a => a.Value)
             .Concat(xml.Descendants().Where(e => e.Name.LocalName == "Sdk").Attributes("Name").Select(a => a.Value));
         return !sdks.Any(s => s.Split(';').Any(sdk => sdk.Equals("Microsoft.NET.Sdk.Web", StringComparison.OrdinalIgnoreCase)
-            || sdk.Equals("Microsoft.NET.Sdk.Worker", StringComparison.OrdinalIgnoreCase)))
-            && !xml.Descendants().Any(e => e.Name.LocalName == "ProjectTypeGuids"
-                && e.Value.Contains("349c5851-65df-11da-9384-00065b846f21", StringComparison.OrdinalIgnoreCase));
+            || sdk.Equals("Microsoft.NET.Sdk.Worker", StringComparison.OrdinalIgnoreCase)));
     }
 
     public static async Task<string> PublishAsync(ProjectItem project, PublishOptions options,
@@ -130,23 +129,28 @@ public static class PublishService
         // Folder tự đặt được gom vào một folder của lượt publish, chép đè lên server một lần.
         if (layout.Length > 0 && !options.CompressZip) finalOutput = Path.Combine(options.Output, options.BatchFolder, layout);
         var partial = finalOutput + ".partial";
+        var targetsFile = Path.Combine(Path.GetTempPath(), $"toolpublish-{id}.targets");
         Directory.CreateDirectory(staging);
         try
         {
-            var start = new ProcessStartInfo("dotnet")
+            var xml = XDocument.Load(project.FilePath);
+            var legacy = LegacyBuild.IsLegacy(xml);
+            var start = legacy ? LegacyBuild.CreateStart(project.FilePath, LegacyBuild.IsWeb(xml), options.Configuration, staging, targetsFile) : new ProcessStartInfo("dotnet");
+            start.WorkingDirectory = Path.GetDirectoryName(project.FilePath)!;
+            start.UseShellExecute = false; start.RedirectStandardOutput = true; start.RedirectStandardError = true; start.CreateNoWindow = true;
+            if (!legacy)
             {
-                WorkingDirectory = Path.GetDirectoryName(project.FilePath)!,
-                UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
-            };
-            foreach (var arg in new[] { "publish", project.FilePath, "--configuration", options.Configuration, "--output", staging, "--nologo" }) start.ArgumentList.Add(arg);
-            if (!string.IsNullOrWhiteSpace(options.Runtime))
-            {
-                start.ArgumentList.Add("--runtime"); start.ArgumentList.Add(options.Runtime);
+                foreach (var arg in new[] { "publish", project.FilePath, "--configuration", options.Configuration, "--output", staging, "--nologo" }) start.ArgumentList.Add(arg);
+                if (!string.IsNullOrWhiteSpace(options.Runtime))
+                {
+                    start.ArgumentList.Add("--runtime"); start.ArgumentList.Add(options.Runtime);
+                }
+                start.ArgumentList.Add("--self-contained"); start.ArgumentList.Add(options.SelfContained ? "true" : "false");
             }
-            start.ArgumentList.Add("--self-contained"); start.ArgumentList.Add(options.SelfContained ? "true" : "false");
             token.ThrowIfCancellationRequested();
             progress.Report(new("Đang publish", 0.05));
-            log.Report($"> dotnet publish {project.FilePath} ({options.Configuration}, {options.Runtime ?? "runtime mặc định"})");
+            log.Report(legacy ? $"> {start.FileName} {project.FilePath} ({options.Configuration}, .NET Framework: không áp dụng runtime và self-contained)"
+                : $"> dotnet publish {project.FilePath} ({options.Configuration}, {options.Runtime ?? "runtime mặc định"})");
             using var process = new Process { StartInfo = start };
             process.Start();
             using var registration = token.Register(() => { try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { } });
@@ -156,7 +160,7 @@ public static class PublishService
             }
             await Task.WhenAll(Drain(process.StandardOutput), Drain(process.StandardError), process.WaitForExitAsync());
             token.ThrowIfCancellationRequested();
-            if (process.ExitCode != 0) throw new InvalidOperationException($"dotnet publish trả về mã lỗi {process.ExitCode}. Xem nhật ký để biết chi tiết.");
+            if (process.ExitCode != 0) throw new InvalidOperationException($"{(legacy ? "MSBuild" : "dotnet publish")} trả về mã lỗi {process.ExitCode}. Xem nhật ký để biết chi tiết.");
             var files = Directory.GetFiles(staging, "*", SearchOption.AllDirectories);
             if (files.Length == 0) throw new InvalidOperationException("Publish không tạo file đầu ra. Kiểm tra IsPublishable và cấu hình project.");
             if (options.ExcludeAppSettings)
@@ -166,6 +170,13 @@ public static class PublishService
                 files = files.Except(excluded).ToArray();
                 log.Report(excluded.Length == 0 ? $"[{project.Name}] Không có file appsettings để loại bỏ."
                     : $"[{project.Name}] Đã loại bỏ: {string.Join(", ", excluded.Select(f => Path.GetRelativePath(staging, f)))}");
+            }
+            if (options.ExcludeWebConfig)
+            {
+                // Chỉ file ở gốc site; Views\Web.config là một phần của ứng dụng MVC, thiếu thì view không chạy.
+                var config = files.FirstOrDefault(f => Path.GetRelativePath(staging, f).Equals("web.config", StringComparison.OrdinalIgnoreCase));
+                if (config is not null) { File.Delete(config); files = files.Where(f => f != config).ToArray(); }
+                log.Report($"[{project.Name}] " + (config is null ? "Không có Web.config ở thư mục gốc để loại bỏ." : "Đã loại bỏ: " + Path.GetFileName(config)));
             }
             if (!options.CompressZip)
             {
@@ -201,6 +212,8 @@ public static class PublishService
             catch (Exception ex) { log.Report("Không dọn được thư mục tạm: " + ex.Message); }
             try { if (File.Exists(partial)) File.Delete(partial); }
             catch (Exception ex) { log.Report("Không dọn được ZIP tạm: " + ex.Message); }
+            try { File.Delete(targetsFile); }
+            catch (Exception ex) { log.Report("Không dọn được file targets tạm: " + ex.Message); }
         }
     }
 }

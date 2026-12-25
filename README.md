@@ -56,7 +56,10 @@ Mật khẩu server được mã hóa bằng Windows DPAPI trong `settings.json`
 
    Tick **Dạng cây** để xem và sửa folder đầu ra theo cây thư mục của các project đã chọn: sửa tên rồi nhấn Enter. Đổi tên folder cha áp dụng cho mọi project bên trong; xóa trống tên để bỏ cấp folder đó; project chưa đặt folder nằm ở cuối cây.
 
-   **Loại bỏ file appsettings** (mặc định tắt): không đưa `appsettings.json` và `appsettings.*.json` vào đầu ra, để giữ cấu hình đang có trên server. File khác như `web.config` vẫn được xuất.
+   **Loại bỏ file appsettings** (mặc định tắt): không đưa `appsettings.json` và `appsettings.*.json` vào đầu ra, để giữ cấu hình đang có trên server.
+
+   **Loại bỏ Web.config** (mặc định tắt): không đưa `Web.config` ở thư mục gốc của site vào đầu ra. `Web.config` trong thư mục con (ví dụ `Views`) vẫn được xuất vì ứng dụng cần. Bỏ tick khi triển khai site lần đầu, hoặc khi bản mới có thay đổi trong `Web.config`.
+
    **Chọn tác vụ** bằng hai ô cạnh nút Publish: **Publish .NET**, **Docker**, hoặc cả hai (chạy song song). Khi chỉ chọn Docker, không cần chọn project .NET hay folder đầu ra.
 5. Nhấn **Publish**. Tool chạy tuần tự, cập nhật trạng thái từng project và log trực tiếp. Một project lỗi không ngăn các project tiếp theo.
 6. Nhấn **Mở đầu ra** để xem kết quả, hoặc **Lưu nhật ký** để lưu nội dung log đang hiển thị.
@@ -89,4 +92,4 @@ dotnet publish ToolPublish.csproj -c Release -r win-x64 --self-contained true -o
 
 Smoke test chạy publish thực tế với source tạm có dấu cách trong đường dẫn, kiểm tra discovery SLN/SLNX, nội dung ZIP, xử lý lỗi build, hủy tiến trình, hủy đóng ZIP và dọn staging.
 
-Project đa target framework hoặc yêu cầu publish profile/thuộc tính MSBuild đặc biệt cần cấu hình trong source trước. Project .NET Framework cũ có thể cần Visual Studio Build Tools và không phải project nào cũng hỗ trợ `dotnet publish`. Tool không tự suy ra profile deploy hoặc thông tin đăng nhập kho NuGet riêng.
+Project đa target framework hoặc yêu cầu publish profile/thuộc tính MSBuild đặc biệt cần cấu hình trong source trước. Project .NET Framework kiểu cũ (web ASP.NET, service, exe) được publish bằng MSBuild của Visual Studio/Build Tools cài trên máy (web cần workload **ASP.NET and web development**), không áp dụng Runtime và Self-contained; web xuất như *Publish to Folder*, exe/service là toàn bộ thư mục `bin` của cấu hình đã chọn. Tool không tải package khai báo trong `packages.config`: nếu thiếu, hãy Restore NuGet trong Visual Studio trước. Tool không tự suy ra profile deploy hoặc thông tin đăng nhập kho NuGet riêng.

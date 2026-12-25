@@ -6,6 +6,7 @@ if (args is ["--scan", var source])
     var watch = System.Diagnostics.Stopwatch.StartNew();
     var found = PublishService.ReadProjects(source, null);
     Console.WriteLine($"Scan: {found.Count} projects, {found.Count(p => p.IsLibrary)} libraries, {found.Count(p => p.CanPublish)} applications, {found.Count(p => p.DiscoveryError is not null)} unreadable; {watch.Elapsed.TotalSeconds:F2}s");
+    foreach (var p in found) Console.WriteLine($"  {p.Kind,-9} {p.Framework,-8} {p.Name}");
     return;
 }
 
@@ -157,6 +158,7 @@ try
         && withBrokenProject.Single(p => p.Name == "Empty").DiscoveryError is not null,
         "Malformed project is disabled without stopping discovery of valid projects");
     await OutputLayoutTests.RunAsync(root);
+    await LegacyTests.RunAsync(root);
     Console.WriteLine("All smoke tests passed.");
 }
 finally

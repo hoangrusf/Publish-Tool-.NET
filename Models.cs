@@ -41,7 +41,7 @@ public record SolutionItem(string Name, string? FilePath)
     public override string ToString() => Name;
 }
 public record PublishOptions(string Output, string Configuration, string? Runtime, bool SelfContained, bool CompressZip = true,
-    bool ExcludeAppSettings = false, string BatchFolder = "");
+    bool ExcludeAppSettings = false, string BatchFolder = "", bool ExcludeWebConfig = false);
 public record PublishProgress(string Stage, double Fraction);
 public record ScanProgress(string Message, int Current = 0, int Total = 0);
 public class Settings
@@ -54,6 +54,7 @@ public class Settings
     public bool SkipTests { get; set; } = true;
     public bool CompressZip { get; set; } = true;
     public bool ExcludeAppSettings { get; set; }
+    public bool ExcludeWebConfig { get; set; }
     public Dictionary<string, FolderNames> ProjectFolders { get; set; } = [];
     public bool PublishAll { get; set; } = true;
     public string? SelectedSolutionPath { get; set; }
