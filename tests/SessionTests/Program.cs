@@ -108,20 +108,51 @@ internal static class Program
         var changedOutput = Path.Combine(root, "New output");
         Control<CheckBox>(window, "BuildDockerBox").IsChecked = true;
         Control<CheckBox>(window, "PushDockerBox").IsChecked = true;
+        var deployBox = Control<CheckBox>(window, "DeployDockerBox"); var pushBox = Control<CheckBox>(window, "PushDockerBox");
+        void Toggle(CheckBox box, bool value) { box.IsChecked = value; box.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent)); }
+        Check(deployBox.IsChecked == false, "Deploy defaults to off");
+        Toggle(pushBox, false); Toggle(deployBox, true);
+        Check(pushBox.IsChecked == true, "Enabling deploy also enables push");
+        Toggle(pushBox, false);
+        Check(deployBox.IsChecked == false, "Disabling push also disables deploy");
+        Toggle(deployBox, true);
+        Check(Control<TextBlock>(window, "PipelineText").Text.EndsWith("Build → Push → Deploy"), "Pipeline summary lists enabled steps");
+        Check(Control<CheckBox>(window, "ServerSudoBox").IsChecked == true, "Sudo defaults to on");
+        Toggle(Control<CheckBox>(window, "ServerSudoBox"), false);
+        Control<TextBox>(window, "ServerHostBox").Text = "192.0.2.10"; Control<TextBox>(window, "ServerPortBox").Text = "2222";
+        Control<TextBox>(window, "ServerUserBox").Text = "deployer"; Control<PasswordBox>(window, "ServerPasswordBox").Password = "s3cret-Value";
+        Control<TextBox>(window, "ServerDirectoryBox").Text = "/opt/app"; Control<TextBox>(window, "ServerComposeFilesBox").Text = "a.yml; b.yml";
+        Check(Control<TextBox>(window, "DeployPreviewBox").Text.Contains("cd '/opt/app' && docker compose -f 'a.yml' -f 'b.yml' pull"), "Deploy command preview follows server settings");
         Control<TextBox>(window, "OutputBox").Text = changedOutput;
         Items(window).Single(p => p.Name == "CachedOnly").Selected = true;
+        Check(Control<CheckBox>(window, "ExcludeAppSettingsBox").IsChecked == false, "Appsettings are kept by default");
+        Control<CheckBox>(window, "ExcludeAppSettingsBox").IsChecked = true;
+        Check(Control<CheckBox>(window, "PublishDotNetBox").IsChecked == true, "Publish .NET defaults to on");
+        Control<CheckBox>(window, "PublishDotNetBox").IsChecked = false;
+        Check(Control<TextBlock>(window, "PipelineText").Text == "0 Docker → Build → Push → Deploy", "Docker can run without .NET");
+        Items(window).Single(p => p.Name == "AppA").MainFolder = "AXDD"; Items(window).Single(p => p.Name == "AppA").SubFolder = "auth";
         window.Close();
         Directory.Move(source, source + ".offline");
         window = Open(settingsPath);
         Check(Control<CheckBox>(window, "BuildDockerBox").IsChecked == true
             && Control<CheckBox>(window, "PushDockerBox").IsChecked == true, "Docker preferences persist across restart");
+        Check(Control<CheckBox>(window, "DeployDockerBox").IsChecked == true && Control<TextBox>(window, "ServerHostBox").Text == "192.0.2.10"
+            && Control<TextBox>(window, "ServerPortBox").Text == "2222" && Control<TextBox>(window, "ServerUserBox").Text == "deployer"
+            && Control<PasswordBox>(window, "ServerPasswordBox").Password == "s3cret-Value" && Control<TextBox>(window, "ServerDirectoryBox").Text == "/opt/app"
+            && Control<CheckBox>(window, "ServerSudoBox").IsChecked == false,
+            "Deploy option and server settings persist across restart");
+        Check(!File.ReadAllText(settingsPath).Contains("s3cret-Value"), "Server password is never stored in plain text");
         Check(Control<ComboBox>(window, "RegistryBox").Text == "172.16.15.141:5000"
             && Control<ComboBox>(window, "RegistryBox").Items.Cast<string>().Contains("172.16.15.141:5000"), "Selected push server and history persist across restart");
         Check(Control<TextBox>(window, "OutputBox").Text == changedOutput && Items(window).Single(p => p.Name == "CachedOnly").Selected,
             "Immediate close saves latest inputs and selections before debounce completes");
         Check(Items(window).Length == 3 && !Directory.Exists(source), "Cached session restores even when source is temporarily unavailable");
+        Check(Control<CheckBox>(window, "ExcludeAppSettingsBox").IsChecked == true && Items(window).Single(p => p.Name == "AppA") is { MainFolder: "AXDD", SubFolder: "auth" },
+            "Output folder names and appsettings option persist across restart");
+        Check(Control<CheckBox>(window, "PublishDotNetBox").IsChecked == false, "Publish mode persists across restart");
         Directory.Move(source + ".offline", source);
         Click(window, "RefreshButton"); await WaitForIdle(window);
+        Check(Items(window).Single(p => p.Name == "AppA") is { MainFolder: "AXDD", SubFolder: "auth" }, "Refresh keeps output folder names");
         Check(Items(window).Select(p => p.Name).Order().SequenceEqual(new[] { "AppA", "AppB", "AppTests", "Library" })
             && !Items(window).Single(p => p.Name == "AppA").Selected && !Items(window).Single(p => p.Name == "AppB").Selected,
             "Refresh loads current source, retains manual selections and excludes libraries");
@@ -141,6 +172,7 @@ internal static class Program
         Control<CheckBox>(window, "ShowLibrariesBox").IsChecked = true;
         Check(Visible(window).Length == 4, "Both visibility checkboxes reveal all project types");
         var all = Control<CheckBox>(window, "AllBox");
+        bool SettingsStoreAll() => ((Settings)typeof(MainWindow).GetMethod("CaptureSettings", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null)!).PublishAll;
         var skipTests = Control<CheckBox>(window, "SkipTestsBox");
         all.IsChecked = true;
         Check(Items(window).Where(p => !p.IsLibrary).All(p => p.Selected) && Items(window).Where(p => p.IsTest || p.IsLibrary).All(p => !p.Selected), "Select all respects skip-test policy and excludes ordinary libraries");
@@ -156,7 +188,12 @@ internal static class Program
         Check(all.IsChecked == true, "Selecting every eligible project updates select-all");
         appA.Selected = false;
         Check(all.IsChecked == false && appB.Selected, "Deselecting one row updates select-all without clearing other selected projects");
-        search.Text = "appa";
+        search.Text = "appa"; appB.Selected = false; all.IsChecked = true;
+        Check(appA.Selected && !appB.Selected && all.IsChecked == true, "Select all while searching only selects visible projects");
+        search.Text = "";
+        Check(all.IsChecked == false && !SettingsStoreAll(), "Partial selection is never treated as select-all after clearing the search");
+        search.Text = "appa"; all.IsChecked = false; appB.Selected = true;
+        Check(!appA.Selected, "Unchecking select all while searching only clears visible projects");
         Check(appB.Selected && Control<TextBlock>(window, "ProjectCount").Text.Contains("1 đã chọn"), "Search preserves hidden selections and reports selection count across the solution");
         window.Close(); window = Open(settingsPath);
         Check(Control<TextBox>(window, "SearchBox").Text == "appa" && Visible(window).Single().Name == "AppA"
@@ -194,6 +231,10 @@ internal static class Program
         Check(list.ClipToBounds && footer.TranslatePoint(new Point(), list).Y >= list.ActualHeight,
             "Project viewport is clipped and footer occupies a separate area");
         Click(window, "ResetButton");
+        Check(Control<CheckBox>(window, "DeployDockerBox").IsChecked == false && Control<TextBox>(window, "ServerHostBox").Text == ""
+            && Control<PasswordBox>(window, "ServerPasswordBox").Password == "" && Control<TextBox>(window, "ServerPortBox").Text == "22", "Reset clears server settings and password");
+        Check(Control<CheckBox>(window, "ExcludeAppSettingsBox").IsChecked == false
+            && SettingsStore.Load(settingsPath)!.ProjectFolders.Count == 0, "Reset clears output folder names");
         Check(Control<CheckBox>(window, "BuildDockerBox").IsChecked == false
             && Control<CheckBox>(window, "PushDockerBox").IsChecked == false, "Reset turns Docker build and push off");
         Check(Control<ComboBox>(window, "RegistryBox").Text == ""

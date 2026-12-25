@@ -18,6 +18,7 @@ Directory.CreateDirectory(root);
 try
 {
     await DockerTests.RunAsync(root);
+    await DeployTests.RunAsync();
     var app = Path.Combine(root, "Source with spaces", "Sample App");
     Directory.CreateDirectory(app);
     var projectPath = Path.Combine(app, "Sample App.csproj");
@@ -155,6 +156,7 @@ try
     Check(withBrokenProject.Count == 2 && withBrokenProject.Count(p => p.CanPublish) == 1
         && withBrokenProject.Single(p => p.Name == "Empty").DiscoveryError is not null,
         "Malformed project is disabled without stopping discovery of valid projects");
+    await OutputLayoutTests.RunAsync(root);
     Console.WriteLine("All smoke tests passed.");
 }
 finally

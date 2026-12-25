@@ -121,11 +121,14 @@ public static class PublishService
         IProgress<string> log, IProgress<PublishProgress> progress, CancellationToken token)
     {
         if (!project.CanPublish) throw new InvalidOperationException("Project thư viện hoặc project lỗi không được publish riêng.");
+        var layout = OutputLayout.RelativePath(project.MainFolder, project.SubFolder);
         Directory.CreateDirectory(options.Output);
         var id = Guid.NewGuid().ToString("N")[..8];
         var staging = Path.Combine(options.Output, ".toolpublish-" + id);
         var outputName = $"{project.Name}_{DateTime.Now:yyyyMMdd_HHmmss}_{id}";
         var finalOutput = Path.Combine(options.Output, outputName + (options.CompressZip ? ".zip" : ""));
+        // Folder tự đặt được gom vào một folder của lượt publish, chép đè lên server một lần.
+        if (layout.Length > 0 && !options.CompressZip) finalOutput = Path.Combine(options.Output, options.BatchFolder, layout);
         var partial = finalOutput + ".partial";
         Directory.CreateDirectory(staging);
         try
@@ -156,11 +159,20 @@ public static class PublishService
             if (process.ExitCode != 0) throw new InvalidOperationException($"dotnet publish trả về mã lỗi {process.ExitCode}. Xem nhật ký để biết chi tiết.");
             var files = Directory.GetFiles(staging, "*", SearchOption.AllDirectories);
             if (files.Length == 0) throw new InvalidOperationException("Publish không tạo file đầu ra. Kiểm tra IsPublishable và cấu hình project.");
+            if (options.ExcludeAppSettings)
+            {
+                var excluded = files.Where(OutputLayout.IsAppSettings).ToArray();
+                foreach (var file in excluded) File.Delete(file);
+                files = files.Except(excluded).ToArray();
+                log.Report(excluded.Length == 0 ? $"[{project.Name}] Không có file appsettings để loại bỏ."
+                    : $"[{project.Name}] Đã loại bỏ: {string.Join(", ", excluded.Select(f => Path.GetRelativePath(staging, f)))}");
+            }
             if (!options.CompressZip)
             {
                 progress.Report(new("Đang hoàn tất", 0.95));
                 token.ThrowIfCancellationRequested();
-                Directory.Move(staging, finalOutput);
+                if (layout.Length > 0) OutputLayout.MoveInto(staging, finalOutput);
+                else Directory.Move(staging, finalOutput);
                 progress.Report(new("Hoàn tất", 1));
                 return finalOutput;
             }
@@ -171,7 +183,7 @@ public static class PublishService
                 for (var i = 0; i < files.Length; i++)
                 {
                     token.ThrowIfCancellationRequested();
-                    var entry = archive.CreateEntry(Path.GetRelativePath(staging, files[i]).Replace('\\', '/'), CompressionLevel.Optimal);
+                    var entry = archive.CreateEntry(Path.Combine(layout, Path.GetRelativePath(staging, files[i])).Replace('\\', '/'), CompressionLevel.Optimal);
                     using var source = File.OpenRead(files[i]);
                     using var target = entry.Open();
                     await source.CopyToAsync(target, token);

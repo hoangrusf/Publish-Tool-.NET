@@ -27,6 +27,8 @@ public partial class MainWindow : Window
     private string[] composeFiles = [];
     private readonly ObservableCollection<DockerServiceItem> dockerServices = [];
     private readonly List<string> registryHistory = [];
+    private string hostKeyFingerprint = "";
+    private Dictionary<string, FolderNames> projectFolders = new(StringComparer.OrdinalIgnoreCase);
 
     public MainWindow() : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PublishStudio", "settings.json")) { }
 
@@ -35,8 +37,22 @@ public partial class MainWindow : Window
         this.settingsPath = settingsPath;
         InitializeComponent();
         DockerList.ItemsSource = dockerServices;
-        BuildDockerBox.Click += (_, _) => ScheduleSave();
-        PushDockerBox.Click += (_, _) => ScheduleSave();
+        TreeBox.Click += (_, _) => { ShowTree(); SyncSelectAll(); ScheduleSave(); };
+        // Deploy kéo image từ registry nên luôn đi kèm push.
+        PushDockerBox.Click += (_, _) => { if (PushDockerBox.IsChecked != true) DeployDockerBox.IsChecked = false; ScheduleSave(); };
+        DeployDockerBox.Click += (_, _) => { if (DeployDockerBox.IsChecked == true) PushDockerBox.IsChecked = true; ScheduleSave(); };
+        foreach (var box in new[] { PublishDotNetBox, BuildDockerBox, PushDockerBox, DeployDockerBox })
+        {
+            box.Checked += (_, _) => { UpdatePipeline(); ScheduleSave(); };
+            box.Unchecked += (_, _) => { UpdatePipeline(); ScheduleSave(); };
+        }
+        foreach (var box in new[] { ServerHostBox, ServerPortBox })
+            box.TextChanged += (_, _) => { if (loaded && !restoring) { hostKeyFingerprint = ""; ServerSettings_Changed(); } };
+        foreach (var box in new[] { ServerUserBox, ServerDirectoryBox, ServerComposeFilesBox })
+            box.TextChanged += (_, _) => ServerSettings_Changed();
+        ServerSudoBox.Click += (_, _) => ServerSettings_Changed();
+        ServerPasswordBox.PasswordChanged += (_, _) => ServerSettings_Changed();
+        UpdatePipeline(); UpdateDeployPreview();
         DependencyPropertyDescriptor.FromProperty(ComboBox.TextProperty, typeof(ComboBox))
             .AddValueChanged(RegistryBox, (_, _) => { if (loaded && !restoring) { UpdatePushPreview(); ScheduleSave(); } });
         RegistryBox.LostKeyboardFocus += (_, _) => RememberRegistry();
@@ -53,6 +69,7 @@ public partial class MainWindow : Window
         RuntimeCombo.SelectionChanged += (_, _) => ScheduleSave();
         SelfContainedBox.Click += (_, _) => ScheduleSave();
         CompressZipBox.Click += (_, _) => ScheduleSave();
+        ExcludeAppSettingsBox.Click += (_, _) => ScheduleSave();
         saveTimer.Tick += (_, _) => { saveTimer.Stop(); SaveSettings(); };
         Loaded += (_, _) =>
         {
@@ -82,10 +99,22 @@ public partial class MainWindow : Window
             RuntimeCombo.SelectedIndex = 0;
             foreach (ComboBoxItem item in RuntimeCombo.Items) if ((string)item.Content == settings.Runtime) RuntimeCombo.SelectedItem = item;
             SelfContainedBox.IsChecked = settings.SelfContained; SkipTestsBox.IsChecked = settings.SkipTests;
-            CompressZipBox.IsChecked = settings.CompressZip; AllBox.IsChecked = settings.PublishAll;
+            CompressZipBox.IsChecked = settings.CompressZip; ExcludeAppSettingsBox.IsChecked = settings.ExcludeAppSettings;
+            projectFolders = new(settings.ProjectFolders, StringComparer.OrdinalIgnoreCase);
+            AllBox.IsChecked = settings.PublishAll;
             SearchBox.Text = settings.SearchQuery;
             ShowLibrariesBox.IsChecked = settings.ShowLibraries; ShowTestsBox.IsChecked = settings.ShowTests;
+            PublishDotNetBox.IsChecked = settings.PublishDotNet; TreeBox.IsChecked = settings.ShowTree;
             BuildDockerBox.IsChecked = settings.BuildDocker; PushDockerBox.IsChecked = settings.PushDocker;
+            DeployDockerBox.IsChecked = settings.DeployDocker;
+            var server = settings.Server;
+            ServerHostBox.Text = server.Host; ServerPortBox.Text = server.Port; ServerUserBox.Text = server.Username;
+            ServerDirectoryBox.Text = server.ComposeDirectory; ServerComposeFilesBox.Text = server.ComposeFiles;
+            hostKeyFingerprint = server.HostKeyFingerprint; ServerSudoBox.IsChecked = server.UseSudo;
+            var password = SecretProtector.Unprotect(server.ProtectedPassword);
+            if (password is null) AppendLog("Không giải mã được mật khẩu server đã lưu. Hãy nhập lại trong tab Server deploy.");
+            ServerPasswordBox.Password = password ?? "";
+            ServerStatusText.Text = "";
             registryHistory.Clear(); registryHistory.AddRange(settings.RegistryHistory);
             RegistryBox.ItemsSource = null;
             RegistryBox.ItemsSource = new[] { "", "172.16.15.140:5000" }.Concat(registryHistory).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -95,10 +124,10 @@ public partial class MainWindow : Window
             dockerServices.Clear();
             foreach (var service in settings.DockerServices)
             {
-                if (service.Status is "Đang build" or "Đang push" or "Đang tag image") service.Status = "Sẵn sàng";
+                if (service.Status.StartsWith("Đang")) service.Status = "Sẵn sàng";
                 dockerServices.Add(service);
             }
-            UpdatePushPreview();
+            UpdatePushPreview(); UpdateDeployPreview();
             discoveredProjects = settings.DiscoveredProjects;
             SolutionCombo.Items.Clear();
             foreach (var solution in settings.Solutions) SolutionCombo.Items.Add(solution);
@@ -109,27 +138,82 @@ public partial class MainWindow : Window
             {
                 if (item.Status is "Đang chờ" or "Đang publish" or "Đang đóng ZIP" or "Đang hoàn tất")
                     item.Status = item.IsLibrary && !item.IsTest ? "Thư viện" : "Sẵn sàng";
-                projects.Add(item);
+                ApplyFolders(item); projects.Add(item);
             }
-            ApplySelection();
-            projectView.Refresh();
-            UpdateProjectCount();
+            ApplySelection(settings.PublishAll);
+            projectView.Refresh(); SyncSelectAll();
+            ShowTree();
         }
         finally { restoring = false; }
     }
 
+    private void ShowTree()
+    {
+        var tree = TreeBox.IsChecked == true;
+        TreePanel.Visibility = tree ? Visibility.Visible : Visibility.Collapsed;
+        ProjectList.Visibility = tree ? Visibility.Collapsed : Visibility.Visible;
+        FilterPanel.IsEnabled = !tree && cancellation is null; // cây luôn hiện mọi project sẽ publish, không theo bộ lọc
+        UpdateProjectCount();
+    }
+
+    private void UpdateTree(string? focusPath = null, ProjectItem? focusProject = null)
+    {
+        var rows = OutputTree.Build(projects.Where(p => IsEligible(p) && p.Selected));
+        OutputTreeList.ItemsSource = rows;
+        var index = rows.FindIndex(r => focusProject is not null ? r.Project == focusProject : focusPath is not null && r.Path.Equals(focusPath, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) return;
+        OutputTreeList.UpdateLayout();
+        if (OutputTreeList.ItemContainerGenerator.ContainerFromIndex(index) is ContentPresenter item
+            && item.ContentTemplate.FindName("NodeBox", item) is TextBox box) { box.Focus(); box.SelectAll(); }
+    }
+
+    private void TreeName_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter) { CommitTreeName((TextBox)sender); e.Handled = true; }
+        else if (e.Key == Key.Escape) { var box = (TextBox)sender; box.Text = ((OutputTreeRow)box.DataContext).Name; box.SelectAll(); e.Handled = true; }
+    }
+
+    private void TreeName_LostFocus(object sender, KeyboardFocusChangedEventArgs e) => CommitTreeName((TextBox)sender);
+
+    private void CommitTreeName(TextBox box)
+    {
+        // Dòng đã bị thay khi dựng lại cây thì DataContext không còn là OutputTreeRow.
+        if (box.DataContext is not OutputTreeRow row || box.Text.Trim() == row.Name
+            || OutputTreeList.ItemsSource is not List<OutputTreeRow> rows || !rows.Contains(row)) return;
+        string path;
+        try { path = OutputTree.Rename(projects, row, box.Text); }
+        catch (InvalidOperationException ex) { StatusText.Text = "Tên folder không hợp lệ"; SummaryText.Text = ex.Message; box.Text = row.Name; return; }
+        OutputTreeList.ItemsSource = null;
+        // Dựng lại sau khi focus chuyển xong, rồi trả focus về đúng dòng người dùng vừa bấm.
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => UpdateTree(path, row.Project)));
+    }
+
     private void UpdateProjectCount()
     {
-        var visible = projectView.Cast<ProjectItem>().Count();
+        if (TreeBox.IsChecked == true) UpdateTree();
+        var visible = TreeBox.IsChecked == true ? OutputTreeList.Items.Count : projectView.Cast<ProjectItem>().Count();
         EmptyState.Visibility = visible == 0 ? Visibility.Visible : Visibility.Collapsed;
-        EmptyTitle.Text = projects.Count == 0 ? "Dự án của bạn sẽ xuất hiện ở đây" : "Không tìm thấy project phù hợp";
-        EmptyHint.Text = projects.Count == 0 ? "Bắt đầu bằng cách chọn thư mục source code" : "Thử từ khóa khác hoặc bật hiện library/test";
-        ProjectCount.Text = $"Hiển thị {visible}/{projects.Count} project · {projects.Count(p => p.Selected && IsEligible(p))} đã chọn (toàn solution)";
+        EmptyTitle.Text = projects.Count > 0 && TreeBox.IsChecked == true ? "Chưa chọn project nào để publish" : projects.Count == 0 ? "Dự án của bạn sẽ xuất hiện ở đây" : "Không tìm thấy project phù hợp";
+        EmptyHint.Text = projects.Count > 0 && TreeBox.IsChecked == true ? "Tắt Dạng cây để chọn project trong danh sách" : projects.Count == 0 ? "Bắt đầu bằng cách chọn thư mục source code" : "Thử từ khóa khác hoặc bật hiện library/test";
+        ProjectCount.Text = TreeBox.IsChecked == true ? $"{projects.Count(p => p.Selected && IsEligible(p))} project đã chọn (toàn solution)" : $"Hiển thị {visible}/{projects.Count} project · {projects.Count(p => p.Selected && IsEligible(p))} đã chọn (toàn solution)";
         ProgressText.Text = $"{projects.Count} project";
+        UpdatePipeline();
+    }
+
+    private void ApplyFolders(ProjectItem project)
+    {
+        if (!projectFolders.TryGetValue(project.FilePath, out var folders)) return;
+        project.MainFolder = folders.Main; project.SubFolder = folders.Sub;
     }
 
     private void Project_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(ProjectItem.MainFolder) or nameof(ProjectItem.SubFolder) && sender is ProjectItem edited)
+        {
+            if (edited.MainFolder.Length + edited.SubFolder.Length == 0) projectFolders.Remove(edited.FilePath);
+            else projectFolders[edited.FilePath] = new() { Main = edited.MainFolder, Sub = edited.SubFolder };
+            ScheduleSave(); return;
+        }
         if (e.PropertyName != nameof(ProjectItem.Selected) || restoring || updatingSelection || scanning) return;
         if (sender is ProjectItem project && !IsEligible(project) && project.Selected)
         {
@@ -141,7 +225,7 @@ public partial class MainWindow : Window
     private void ProjectFilter_Changed(object sender, RoutedEventArgs e)
     {
         if (!loaded || restoring) return;
-        projectView.Refresh(); UpdateProjectCount(); ScheduleSave();
+        projectView.Refresh(); SyncSelectAll(); UpdateProjectCount(); ScheduleSave();
     }
 
     private bool IsEligible(ProjectItem project) => project.CanPublish && !(SkipTestsBox.IsChecked == true && project.IsTest);
@@ -163,10 +247,19 @@ public partial class MainWindow : Window
 
     private void SyncSelectAll()
     {
-        var eligible = projects.Where(IsEligible).ToArray();
+        if (projects.Count == 0) return;
         updatingSelection = true;
-        AllBox.IsChecked = eligible.Length > 0 && eligible.All(p => p.Selected);
+        AllBox.IsChecked = AllSelected(SelectAllScope());
         updatingSelection = false;
+    }
+
+    // Khi đang tìm kiếm, "Publish toàn bộ" chỉ áp dụng cho các project đang hiện để không chọn nhầm project bị ẩn.
+    private bool Searching => TreeBox.IsChecked != true && !string.IsNullOrWhiteSpace(SearchBox.Text);
+    private IEnumerable<ProjectItem> SelectAllScope() => Searching ? projectView.Cast<ProjectItem>().ToArray() : projects;
+    private bool AllSelected(IEnumerable<ProjectItem> scope)
+    {
+        var eligible = scope.Where(IsEligible).ToArray();
+        return eligible.Length > 0 && eligible.All(p => p.Selected);
     }
 
     private void ScheduleSave()
@@ -262,7 +355,7 @@ public partial class MainWindow : Window
                 if (SolutionCombo.SelectedItem is null) SolutionCombo.SelectedIndex = 0;
                 AppendLog($"Đã tìm thấy {solutions.Length} solution và {discoveredProjects.Length} file project.");
             }
-            await LoadProjectsAsync(cts.Token, progress, previousSelections);
+            await LoadProjectsAsync(cts.Token, progress, previousSelections, previous.PublishAll);
             StatusText.Text = "Sẵn sàng publish";
             SummaryText.Text = $"Đã đọc {projects.Count} project. Chọn project và thư mục đầu ra để publish.";
             ProgressText.Text = $"{projects.Count} project";
@@ -279,7 +372,7 @@ public partial class MainWindow : Window
         finally { scanning = false; cancellation = null; PublishProgressBar.IsIndeterminate = false; SetBusy(false); SaveSettings(); }
     }
 
-    private async Task LoadProjectsAsync(CancellationToken token, IProgress<ScanProgress> progress, Dictionary<string, bool> previousSelections)
+    private async Task LoadProjectsAsync(CancellationToken token, IProgress<ScanProgress> progress, Dictionary<string, bool> previousSelections, bool selectAll)
     {
         if (SolutionCombo.SelectedItem is not SolutionItem solution) return;
         var root = SourceBox.Text;
@@ -289,12 +382,12 @@ public partial class MainWindow : Window
         projects.Clear();
         foreach (var item in items)
         {
-            if (AllBox.IsChecked != true) item.Selected = previousSelections.GetValueOrDefault(item.FilePath, false);
-            projects.Add(item);
+            if (!selectAll) item.Selected = previousSelections.GetValueOrDefault(item.FilePath, false);
+            ApplyFolders(item); projects.Add(item);
             if (item.DiscoveryError is not null) AppendLog($"Không đọc được [{item.FilePath}]: {item.DiscoveryError}");
         }
-        ApplySelection();
-        projectView.Refresh(); UpdateProjectCount();
+        ApplySelection(selectAll);
+        projectView.Refresh(); SyncSelectAll(); UpdateProjectCount();
         AppendLog($"Đã tìm thấy {projects.Count} project trong {solution.Name}.");
     }
 
@@ -312,36 +405,132 @@ public partial class MainWindow : Window
         if (ReferenceEquals(sender, AllBox))
         {
             updatingSelection = true;
-            foreach (var project in projects) project.Selected = AllBox.IsChecked == true && IsEligible(project);
+            foreach (var project in SelectAllScope()) project.Selected = AllBox.IsChecked == true && IsEligible(project);
             updatingSelection = false;
         }
-        ApplySelection();
-        if (ReferenceEquals(sender, SkipTestsBox)) SyncSelectAll();
+        ApplySelection(selectAll: AllBox.IsChecked == true && !Searching);
+        SyncSelectAll();
         UpdateProjectCount(); ScheduleSave();
     }
 
-    private void ApplySelection()
+    private void ApplySelection(bool selectAll)
     {
         updatingSelection = true;
         foreach (var project in projects)
         {
             project.SelectionEnabled = IsEligible(project);
             if (!IsEligible(project)) { project.Selected = false; continue; }
-            if (AllBox.IsChecked == true) project.Selected = true;
+            if (selectAll) project.Selected = true;
         }
         updatingSelection = false;
     }
 
     private void SetBusy(bool busy)
     {
-        SettingsPanel.IsEnabled = !busy; SelectionPanel.IsEnabled = !busy; ProjectList.IsEnabled = !busy;
-        FilterPanel.IsEnabled = !busy;
+        SettingsPanel.IsEnabled = !busy; DockerPanel.IsEnabled = !busy; ServerPanel.IsEnabled = !busy; SelectionPanel.IsEnabled = !busy; ProjectList.IsEnabled = !busy;
+        FilterPanel.IsEnabled = !busy && TreeBox.IsChecked != true;
+        TreePanel.IsEnabled = !busy; ModePanel.IsEnabled = !busy;
         PublishButton.IsEnabled = !busy;
         RefreshButton.IsEnabled = !busy; ResetButton.IsEnabled = !busy;
         CancelButton.IsEnabled = busy && cancellation is not null;
     }
 
-    private void DockerSelection_Click(object sender, RoutedEventArgs e) => ScheduleSave();
+    private void DockerSelection_Click(object sender, RoutedEventArgs e) { UpdatePipeline(); UpdateDeployPreview(); ScheduleSave(); }
+
+    private void ServerSettings_Changed()
+    {
+        if (!loaded || restoring) return;
+        ServerStatusText.Text = "";
+        UpdateDeployPreview(); ScheduleSave();
+    }
+
+    private void UpdatePipeline()
+    {
+        var steps = PublishDotNetBox.IsChecked == true ? $"{projects.Count(p => p.Selected && IsEligible(p))} project .NET → Publish" : "";
+        if (BuildDockerBox.IsChecked == true)
+        {
+            steps += (steps.Length > 0 ? "  ·  " : "") + $"{dockerServices.Count(s => s.Selected)} Docker → Build";
+            if (PushDockerBox.IsChecked == true) steps += " → Push";
+            if (DeployDockerBox.IsChecked == true) steps += " → Deploy";
+        }
+        PipelineText.Text = steps.Length > 0 ? steps : "Chưa chọn tác vụ";
+    }
+
+    private ServerOptions CaptureServer() => new()
+    {
+        Host = ServerHostBox.Text.Trim(), Port = int.TryParse(ServerPortBox.Text.Trim(), out var port) ? port : 0,
+        Username = ServerUserBox.Text.Trim(), Password = ServerPasswordBox.Password,
+        ComposeDirectory = ServerDirectoryBox.Text.Trim(), ComposeFiles = DeployService.SplitComposeFiles(ServerComposeFilesBox.Text),
+        HostKeyFingerprint = hostKeyFingerprint, UseSudo = ServerSudoBox.IsChecked == true
+    };
+
+    private void UpdateDeployPreview()
+    {
+        var server = CaptureServer();
+        var service = dockerServices.FirstOrDefault(s => s.Selected)?.Name ?? "ten-service";
+        try { DeployPreviewBox.Text = DeployService.PullCommand(server, service) + Environment.NewLine + DeployService.UpCommand(server, service); }
+        catch (InvalidOperationException ex) { DeployPreviewBox.Text = ex.Message; }
+    }
+
+    private async void TestServer_Click(object sender, RoutedEventArgs e)
+    {
+        if (await CheckServerAsync(dockerServices.Where(s => s.Selected).Select(s => s.Name).ToArray()))
+            StatusText.Text = "Server sẵn sàng deploy";
+    }
+
+    /// <summary>Kết nối thử server trước khi build; hỏi xác nhận host key ở lần đầu hoặc khi key thay đổi.</summary>
+    private async Task<bool> CheckServerAsync(string[] services)
+    {
+        if (cancellation is not null) return false;
+        using var cts = new CancellationTokenSource(); cancellation = cts; SetBusy(true);
+        StatusText.Text = ServerStatusText.Text = "Đang kiểm tra server deploy…";
+        try
+        {
+            while (true)
+            {
+                var server = CaptureServer();
+                try
+                {
+                    var log = new Progress<string>(line => AppendLog("[Server] " + line));
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(45));
+                    string[] available;
+                    try
+                    {
+                        available = await DeployService.CheckAsync(server,
+                            (command, output, token) => SshRunner.RunAsync(server, command, output, token), log, timeout.Token);
+                    }
+                    catch (OperationCanceledException) when (!cts.IsCancellationRequested)
+                    { throw new InvalidOperationException("Kiểm tra server quá 45 giây, đã dừng."); }
+                    var missing = services.Except(available, StringComparer.Ordinal).ToArray();
+                    ServerStatusText.Text = "✓ Kết nối SSH và Docker Compose hoạt động."
+                        + (missing.Length > 0 ? " Chưa thấy service trên server: " + string.Join(", ", missing) + "." : "");
+                    AppendLog("[Server] " + ServerStatusText.Text);
+                    return true;
+                }
+                catch (UntrustedHostKeyException ex)
+                {
+                    cts.Token.ThrowIfCancellationRequested();
+                    var changed = server.HostKeyFingerprint.Length > 0;
+                    var message = changed
+                        ? $"CẢNH BÁO: host key của {server.Host} đã THAY ĐỔI so với lần trước. Server có thể đã cài lại, hoặc kết nối đang bị giả mạo.\n\nCũ: {server.HostKeyFingerprint}\nMới: {ex.Fingerprint}\n\nVẫn tin cậy key mới?"
+                        : $"Lần đầu kết nối tới {server.Host}:{server.Port}.\n\nHost key: {ex.Fingerprint}\n\nTin cậy server này và gửi mật khẩu đăng nhập?";
+                    if (MessageBox.Show(this, message, "Xác nhận server", MessageBoxButton.YesNo,
+                        changed ? MessageBoxImage.Warning : MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+                        throw new InvalidOperationException("Chưa xác nhận host key của server; không đăng nhập.");
+                    hostKeyFingerprint = ex.Fingerprint;
+                }
+            }
+        }
+        catch (OperationCanceledException) { StatusText.Text = ServerStatusText.Text = "Đã hủy kiểm tra server"; }
+        catch (Exception ex)
+        {
+            StatusText.Text = "Server chưa sẵn sàng deploy"; ServerStatusText.Text = "✕ " + ex.Message;
+            AppendLog("[Server] " + ex.Message);
+        }
+        finally { cancellation = null; SetBusy(false); SaveSettings(); }
+        return false;
+    }
 
     private void UpdatePushPreview()
     {
@@ -375,7 +564,7 @@ public partial class MainWindow : Window
         if (extra.ShowDialog(this) == true) files.AddRange(extra.FileNames);
         composeFiles = files.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         ComposeFilesBox.Text = string.Join(" | ", composeFiles);
-        dockerServices.Clear(); SaveSettings();
+        dockerServices.Clear(); UpdateDeployPreview(); UpdatePipeline(); SaveSettings();
     }
 
     private async void LoadDockerServices_Click(object sender, RoutedEventArgs e)
@@ -389,7 +578,7 @@ public partial class MainWindow : Window
             var items = await DockerService.LoadAsync(new(composeFiles, false), cts.Token);
             dockerServices.Clear();
             foreach (var item in items) { item.Selected = selected.Contains(item.Name); dockerServices.Add(item); }
-            UpdatePushPreview();
+            UpdatePushPreview(); UpdateDeployPreview(); UpdatePipeline();
             StatusText.Text = $"Đã đọc {items.Count} service có cấu hình build";
             AppendLog("Docker Compose đã sẵn sàng. Chọn service cần build trong phần Docker Compose.");
         }
@@ -401,9 +590,13 @@ public partial class MainWindow : Window
     private async void Publish_Click(object sender, RoutedEventArgs e)
     {
         if (cancellation is not null) return;
+        var dotnetEnabled = PublishDotNetBox.IsChecked == true;
         var dockerEnabled = BuildDockerBox.IsChecked == true;
+        if (!dotnetEnabled && !dockerEnabled)
+        { MessageBox.Show(this, "Hãy tick Publish .NET, Docker hoặc cả hai.", "Chưa chọn tác vụ"); return; }
         var dockerSelected = dockerServices.Where(s => s.Selected).ToArray();
         var dockerOptions = new DockerOptions(composeFiles.ToArray(), PushDockerBox.IsChecked == true, RegistryBox.Text.Trim());
+        var deploy = dockerEnabled && DeployDockerBox.IsChecked == true;
         if (dockerEnabled)
         {
             try
@@ -413,31 +606,61 @@ public partial class MainWindow : Window
                 if (dockerOptions.Push) DockerService.NormalizeRegistry(dockerOptions.Registry);
                 RememberRegistry();
             }
-            catch (Exception ex) { MessageBox.Show(this, ex.Message, "Cấu hình Docker"); return; }
+            catch (Exception ex) { MainTabs.SelectedItem = DockerTab; MessageBox.Show(this, ex.Message, "Cấu hình Docker"); return; }
         }
-        var selected = projects.Where(p => IsEligible(p) && p.Selected).ToArray();
-        if (selected.Length == 0) { MessageBox.Show(this, "Hãy chọn ít nhất một project để publish.", "Chưa chọn project"); return; }
-        if (string.IsNullOrWhiteSpace(OutputBox.Text))
+        if (deploy)
+        {
+            try
+            {
+                if (!dockerOptions.Push) throw new InvalidOperationException("Deploy cần bật Push để server pull được image mới.");
+                DeployService.Validate(CaptureServer());
+                foreach (var item in dockerSelected) DeployService.PullCommand(CaptureServer(), item.Name);
+            }
+            catch (InvalidOperationException ex)
+            { MainTabs.SelectedItem = ServerTab; MessageBox.Show(this, ex.Message, "Cấu hình server deploy"); return; }
+        }
+        var selected = dotnetEnabled ? projects.Where(p => IsEligible(p) && p.Selected).ToArray() : [];
+        if (dotnetEnabled && selected.Length == 0) { MessageBox.Show(this, "Hãy chọn ít nhất một project để publish.", "Chưa chọn project"); return; }
+        try { OutputLayout.Validate(selected); }
+        catch (InvalidOperationException ex)
+        { MainTabs.SelectedItem = ProjectTab; MessageBox.Show(this, ex.Message, "Tên folder đầu ra"); return; }
+        if (dotnetEnabled && string.IsNullOrWhiteSpace(OutputBox.Text))
         {
             BrowseOutput_Click(sender, e);
             if (string.IsNullOrWhiteSpace(OutputBox.Text)) return;
         }
         var runtime = ((ComboBoxItem)RuntimeCombo.SelectedItem).Content.ToString()!;
-        if (SelfContainedBox.IsChecked == true && runtime == "Mặc định")
+        if (dotnetEnabled && SelfContainedBox.IsChecked == true && runtime == "Mặc định")
         { MessageBox.Show(this, "Hãy chọn runtime đích khi đóng gói kèm .NET runtime.", "Cần chọn runtime"); return; }
-        var options = new PublishOptions(OutputBox.Text, ((ComboBoxItem)ConfigCombo.SelectedItem).Content.ToString()!, runtime == "Mặc định" ? null : runtime, SelfContainedBox.IsChecked == true, CompressZipBox.IsChecked == true);
+        var options = new PublishOptions(OutputBox.Text, ((ComboBoxItem)ConfigCombo.SelectedItem).Content.ToString()!, runtime == "Mặc định" ? null : runtime, SelfContainedBox.IsChecked == true, CompressZipBox.IsChecked == true,
+            ExcludeAppSettingsBox.IsChecked == true, $"Publish_{DateTime.Now:yyyyMMdd_HHmmss}");
+        // Dừng trước khi build nếu server không sẵn sàng, tránh build/push xong mới báo lỗi.
+        if (deploy && !await CheckServerAsync(dockerSelected.Select(s => s.Name).ToArray()))
+        {
+            MainTabs.SelectedItem = ServerTab;
+            SummaryText.Text = "Chưa publish/build gì. Sửa cấu hình server hoặc bỏ tick Deploy rồi thử lại.";
+            return;
+        }
+        var server = CaptureServer();
         using var cts = new CancellationTokenSource();
         cancellation = cts; SetBusy(true);
         var timer = Stopwatch.StartNew();
         var completed = 0; var failed = 0; var processed = 0;
         var dockerCompleted = 0; var dockerFailed = 0;
         PublishProgressBar.Value = 0;
-        foreach (var project in projects) { project.OutputPath = null; project.Status = project.DiscoveryError is not null ? "Không đọc được" : project.IsLibrary && !project.IsTest ? "Thư viện" : selected.Contains(project) ? "Đang chờ" : "Bỏ qua"; }
+        if (dotnetEnabled) foreach (var project in projects) { project.OutputPath = null; project.Status = project.DiscoveryError is not null ? "Không đọc được" : project.IsLibrary && !project.IsTest ? "Thư viện" : selected.Contains(project) ? "Đang chờ" : "Bỏ qua"; }
         try
         {
             await SaveSettingsAsync();
-            AppendLog($"Bắt đầu publish {selected.Length} project → {options.Output}");
-            AppendLog(options.CompressZip ? "Đầu ra: file ZIP cho từng project." : "Đầu ra: thư mục riêng cho từng project (không nén ZIP).");
+            if (!dotnetEnabled)
+            {
+                StatusText.Text = "Đang build Docker…"; ProgressText.Text = $"{dockerSelected.Length} service";
+                SummaryText.Text = "Chỉ chạy Docker, không publish .NET."; PublishProgressBar.IsIndeterminate = true;
+                AppendLog($"Bắt đầu build {dockerSelected.Length} service Docker (không publish .NET).");
+            }
+            else AppendLog($"Bắt đầu publish {selected.Length} project ({string.Join(", ", selected.Select(p => p.Name))}) → {options.Output}");
+            if (dotnetEnabled && dockerEnabled) AppendLog($"Đồng thời build {dockerSelected.Length} service Docker ({string.Join(", ", dockerSelected.Select(s => s.Name))}).");
+            if (dotnetEnabled) AppendLog(options.CompressZip ? "Đầu ra: file ZIP cho từng project." : "Đầu ra: thư mục riêng cho từng project (không nén ZIP).");
             var log = new Progress<string>(AppendLog);
             async Task BuildDockerAsync()
             {
@@ -466,6 +689,9 @@ public partial class MainWindow : Window
                         {
                             AppendLog($"[Docker/{item.Name}] Bắt đầu build · {(dockerOptions.Push ? "build và push " + DockerService.ResolvePushImage(item.Image, dockerOptions.Registry) : "giữ image local")}");
                             await DockerService.BuildAsync(dockerOptions, item, dockerLog, dockerStatus, cts.Token);
+                            if (deploy)
+                                await DeployService.DeployAsync(server, item.Name,
+                                    (command, output, token) => SshRunner.RunAsync(server, command, output, token), dockerLog, dockerStatus, cts.Token);
                             dockerCompleted++;
                         }
                         catch (OperationCanceledException) { item.Status = "Đã hủy"; throw; }
@@ -474,7 +700,7 @@ public partial class MainWindow : Window
                 }
                 catch (OperationCanceledException)
                 {
-                    foreach (var item in dockerSelected.Where(s => s.Status is "Đang chờ" or "Đang build" or "Đang push" or "Đang tag image")) item.Status = "Đã hủy";
+                    foreach (var item in dockerSelected.Where(s => s.Status.StartsWith("Đang"))) item.Status = "Đã hủy";
                     throw;
                 }
                 catch (Exception ex)
@@ -511,7 +737,11 @@ public partial class MainWindow : Window
             }
             }
             await Task.WhenAll(PublishProjectsAsync(), BuildDockerAsync());
-            StatusText.Text = failed + dockerFailed == 0 ? "Publish hoàn tất!" : "Đã xử lý xong, có tác vụ gặp lỗi";
+            var batch = Path.Combine(options.Output, options.BatchFolder);
+            if (dotnetEnabled && Directory.Exists(batch))
+                AppendLog($"Chép toàn bộ nội dung bên trong folder này lên thư mục gốc trên IIS: {batch}"
+                    + (failed > 0 ? $" (LƯU Ý: thiếu {failed} project bị lỗi)" : ""));
+            StatusText.Text = failed + dockerFailed == 0 ? dotnetEnabled ? "Publish hoàn tất!" : "Docker hoàn tất!" : "Đã xử lý xong, có tác vụ gặp lỗi";
         }
         catch (OperationCanceledException)
         {
@@ -522,7 +752,9 @@ public partial class MainWindow : Window
         finally
         {
             cancellation = null; SetBusy(false);
-            SummaryText.Text = $"{completed} thành công · {failed} lỗi · {selected.Length - processed} chưa hoàn tất · {timer.Elapsed:mm\\:ss}";
+            PublishProgressBar.IsIndeterminate = false;
+            if (!dotnetEnabled) PublishProgressBar.Value = dockerCompleted * 100.0 / dockerSelected.Length;
+            SummaryText.Text = !dotnetEnabled ? $"{timer.Elapsed:mm\\:ss}" : $"{completed} thành công · {failed} lỗi · {selected.Length - processed} chưa hoàn tất · {timer.Elapsed:mm\\:ss}";
             if (dockerEnabled) SummaryText.Text += $" · Docker: {dockerCompleted} xong / {dockerFailed} lỗi";
             SaveSettings();
         }
@@ -534,12 +766,22 @@ public partial class MainWindow : Window
         Configuration = ((ComboBoxItem)ConfigCombo.SelectedItem).Content.ToString()!,
         Runtime = ((ComboBoxItem)RuntimeCombo.SelectedItem).Content.ToString()!,
         SelfContained = SelfContainedBox.IsChecked == true, SkipTests = SkipTestsBox.IsChecked == true,
-        CompressZip = CompressZipBox.IsChecked == true, PublishAll = AllBox.IsChecked == true,
+        CompressZip = CompressZipBox.IsChecked == true, ExcludeAppSettings = ExcludeAppSettingsBox.IsChecked == true,
+        ProjectFolders = new(projectFolders), PublishAll = projects.Count == 0 ? AllBox.IsChecked == true : AllSelected(projects),
         SelectedSolutionPath = (SolutionCombo.SelectedItem as SolutionItem)?.FilePath,
         Solutions = SolutionCombo.Items.OfType<SolutionItem>().ToList(),
         Projects = projects.ToList(), DiscoveredProjects = discoveredProjects, HasProjectSnapshot = true,
         SearchQuery = SearchBox.Text, ShowLibraries = ShowLibrariesBox.IsChecked == true, ShowTests = ShowTestsBox.IsChecked == true,
+        ShowTree = TreeBox.IsChecked == true, PublishDotNet = PublishDotNetBox.IsChecked == true,
         BuildDocker = BuildDockerBox.IsChecked == true, PushDocker = PushDockerBox.IsChecked == true,
+        DeployDocker = DeployDockerBox.IsChecked == true,
+        Server = new()
+        {
+            Host = ServerHostBox.Text.Trim(), Port = ServerPortBox.Text.Trim(), Username = ServerUserBox.Text.Trim(),
+            ProtectedPassword = SecretProtector.Protect(ServerPasswordBox.Password),
+            ComposeDirectory = ServerDirectoryBox.Text.Trim(), ComposeFiles = ServerComposeFilesBox.Text.Trim(),
+            HostKeyFingerprint = hostKeyFingerprint, UseSudo = ServerSudoBox.IsChecked == true
+        },
         ComposeFiles = composeFiles.ToArray(), DockerServices = dockerServices.ToList(),
         PushRegistry = RegistryBox.Text.Trim(), RegistryHistory = registryHistory.ToList()
     };
@@ -585,4 +827,11 @@ public partial class MainWindow : Window
         SaveSettings();
         saveTimer.Stop();
     }
+}
+
+/// <summary>Số cấp folder → số vạch thụt dòng trong cây.</summary>
+public sealed class IndentConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, System.Globalization.CultureInfo culture) => new object[(int)value];
+    public object ConvertBack(object value, Type targetType, object parameter, System.Globalization.CultureInfo culture) => throw new NotSupportedException();
 }

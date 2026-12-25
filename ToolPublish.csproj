@@ -7,5 +7,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
+  <ItemGroup><PackageReference Include="SSH.NET" Version="2026.0.1" /></ItemGroup>
   <ItemGroup><Compile Remove="tests\**" /><None Remove="tests\**" /></ItemGroup>
 </Project>
